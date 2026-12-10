@@ -24,7 +24,7 @@ const stackUsage = `usage: cfd-client stack <up [--pull] | down | status | confi
 
   up [--pull]   (re)create the containers; --pull fetches the images first
   down          remove the containers and the network, keep the volume
-  status        state of each container (ok: true only if all are running)
+  status        state of each enabled container (ok: true only if all run)
   config        dump the resolved container settings
 `
 
@@ -32,12 +32,38 @@ const stackUsage = `usage: cfd-client stack <up [--pull] | down | status | confi
 type service struct {
 	Key     string            `json:"service"` // key in the config's "containers"
 	Name    string            `json:"name"`    // container name, also its DNS name
+	Enabled bool              `json:"enabled"`
 	Image   string            `json:"image"`
 	User    string            `json:"user,omitempty"`
+	Restart string            `json:"restart"` // "" leaves the engine's default
 	Env     map[string]string `json:"env"`
 	Ports   []string          `json:"ports"`
 	Volumes []string          `json:"volumes"`
+	Args    []string          `json:"args"` // extra `run` options, before the image
 	Command []string          `json:"command,omitempty"`
+}
+
+const defaultRestart = "unless-stopped"
+
+// stackLabel tags every container `up` starts with the stack's network name,
+// so `up` and `down` also find containers the config no longer names (a
+// renamed, disabled or deleted service), which would otherwise keep their
+// ports and keep the network in use.
+const stackLabel = "cfd-client.stack"
+
+// newService is a service with nothing set but its key-derived name; the
+// built-in ones fill in the rest, a config-defined one must give an image.
+func newService(key string) *service {
+	return &service{
+		Key:     key,
+		Name:    "cfd-" + key,
+		Enabled: true,
+		Restart: defaultRestart,
+		Env:     map[string]string{},
+		Ports:   []string{},
+		Volumes: []string{},
+		Args:    []string{},
+	}
 }
 
 type stackConfig struct {
@@ -47,81 +73,78 @@ type stackConfig struct {
 	Services []*service `json:"services"`
 }
 
-// volumeMark stands for the volume name in default mounts, so a configured
-// "volume" renames it everywhere.
+// volumeMark stands for the stack's volume name in any mount, the defaults'
+// and the config's alike, so a configured "volume" renames it everywhere.
 const volumeMark = "{volume}"
 
 // defaultStack mirrors compose.yml's defaults. Start order matters little (the
 // frontend resolves its upstreams at request time) but the backend goes first.
 func defaultStack() *stackConfig {
+	backend := newService("backend")
+	backend.Name = "cfd-api"
+	backend.Image = "ghcr.io/equa/cfd-backend:beta"
+	backend.User = "cfd"
+	// FILESERVER_URL is deliberately unset: when set, cfd-api fetches and
+	// publishes cases over HTTP there, not in its own upload folder.
+	backend.Env = map[string]string{
+		"ENABLE_BACKEND":    "1",
+		"ENABLE_FILESERVER": "1",
+		"CFD_PORT":          "5001",
+		"CFD_SRV_HOME":      "/opt/cfd",
+		"CFD_N_CORES":       "12",
+		"FOAM_OPMPI_FLAGS":  "",
+	}
+	backend.Ports = []string{"5001:5001"}
+	backend.Volumes = []string{volumeMark + ":/home/cfd/run"}
+	backend.Command = []string{"/opt/cfd/bin/start-cfd-service.sh"}
+
+	viz := newService("viz")
+	viz.Image = "ghcr.io/equa/equa-cfd-viewer:1.0.0-beta.26"
+	viz.Env = map[string]string{
+		"CASE_ROOTS": "/home/cfd/run",
+		"PORT":       "5003",
+	}
+	// No ports: reached through the frontend only.
+	viz.Volumes = []string{volumeMark + ":/home/cfd/run:ro"}
+
+	frontend := newService("frontend")
+	frontend.Image = "ghcr.io/equa/cfd-frontend:beta"
+	frontend.Env = map[string]string{
+		"BACKEND_URL":    "http://cfd-api:5001",
+		"FILESERVER_URL": "http://cfd-api:5001",
+		"VIZ_URL":        "http://cfd-viz:5003",
+	}
+	frontend.Ports = []string{"8080:80"}
+
 	return &stackConfig{
-		Engine: "podman",
-		Net:    "cfd-net",
-		Volume: "cfd-home",
-		Services: []*service{
-			{
-				Key:   "backend",
-				Name:  "cfd-api",
-				Image: "ghcr.io/equa/cfd-backend:beta",
-				User:  "cfd",
-				// FILESERVER_URL is deliberately unset: when set, cfd-api fetches
-				// and publishes cases over HTTP there, not in its own upload folder.
-				Env: map[string]string{
-					"ENABLE_BACKEND":    "1",
-					"ENABLE_FILESERVER": "1",
-					"CFD_PORT":          "5001",
-					"CFD_SRV_HOME":      "/opt/cfd",
-					"CFD_N_CORES":       "12",
-					"FOAM_OPMPI_FLAGS":  "",
-				},
-				Ports:   []string{"5001:5001"},
-				Volumes: []string{volumeMark + ":/home/cfd/run"},
-				Command: []string{"/opt/cfd/bin/start-cfd-service.sh"},
-			},
-			{
-				Key:   "viz",
-				Name:  "cfd-viz",
-				Image: "ghcr.io/equa/equa-cfd-viewer:1.0.0-beta.26",
-				Env: map[string]string{
-					"CASE_ROOTS": "/home/cfd/run",
-					"PORT":       "5003",
-				},
-				Ports:   []string{}, // reached through the frontend only
-				Volumes: []string{volumeMark + ":/home/cfd/run:ro"},
-			},
-			{
-				Key:   "frontend",
-				Name:  "cfd-frontend",
-				Image: "ghcr.io/equa/cfd-frontend:beta",
-				Env: map[string]string{
-					"BACKEND_URL":    "http://cfd-api:5001",
-					"FILESERVER_URL": "http://cfd-api:5001",
-					"VIZ_URL":        "http://cfd-viz:5003",
-				},
-				Ports:   []string{"8080:80"},
-				Volumes: []string{},
-			},
-		},
+		Engine:   "podman",
+		Net:      "cfd-net",
+		Volume:   "cfd-home",
+		Services: []*service{backend, viz, frontend},
 	}
 }
 
 // resolveStack merges the config's "containers" section over the defaults.
-// Unknown keys are errors, so a typo can't silently fall back to a default.
 //
 //	"containers": {
 //	  "engine": "podman", "net": "cfd-net", "volume": "cfd-home",
-//	  "backend":  {"image": ..., "user": ..., "env": {...}, "ports": [...],
-//	               "volumes": [...], "command": [...]},
-//	  "frontend": {...}, "viz": {...}
+//	  "backend":  {"enabled": true, "name": "cfd-api", "image": ..., "user": ...,
+//	               "restart": ..., "env": {...}, "ports": [...], "volumes": [...],
+//	               "args": [...], "command": [...]},
+//	  "frontend": {...}, "viz": {...},
+//	  "<other>":  {"image": ..., ...}   // a new service, named cfd-<other>
 //	}
 //
-// "env" is merged per variable (null removes one); "ports", "volumes" and
-// "command" replace the default list; "user" "" drops --user.
+// "env" is merged per variable (null removes one); "ports", "volumes", "args"
+// and "command" replace the default list; "user" or "restart" "" drops the
+// flag. "{volume}" in a mount stands for the stack's volume. Unknown keys
+// inside a service are errors, so a typo can't silently fall back to a
+// default; a new service without an image is one too.
 func resolveStack(cfg map[string]any) (*stackConfig, error) {
 	st := defaultStack()
 	raw, present := cfg["containers"]
 	if !present || raw == nil {
-		return st.finish(), nil
+		return st.finish()
 	}
 	sect, ok := raw.(map[string]any)
 	if !ok {
@@ -150,25 +173,49 @@ func resolveStack(cfg map[string]any) (*stackConfig, error) {
 		default:
 			svc, known := byKey[k]
 			if !known {
-				return nil, fmt.Errorf("config: unknown key containers.%s (expected engine, net, "+
-					"volume, backend, frontend or viz)", k)
+				// A service of the config's own, started after the built-in ones.
+				svc = newService(k)
+				st.Services = append(st.Services, svc)
+				byKey[k] = svc
 			}
 			if err := mergeService(svc, v); err != nil {
 				return nil, err
 			}
+			if !known && svc.Image == "" {
+				return nil, fmt.Errorf("config: containers.%s is not a built-in service "+
+					"(backend, frontend, viz), so it needs an \"image\"", k)
+			}
 		}
 	}
-	return st.finish(), nil
+	return st.finish()
 }
 
-// finish substitutes the volume name into the mounts.
-func (st *stackConfig) finish() *stackConfig {
+// finish substitutes the volume name into the mounts and checks that no two
+// services share a container name.
+func (st *stackConfig) finish() (*stackConfig, error) {
+	owner := map[string]string{}
 	for _, s := range st.Services {
 		for i, v := range s.Volumes {
 			s.Volumes[i] = strings.ReplaceAll(v, volumeMark, st.Volume)
 		}
+		if other, dup := owner[s.Name]; dup {
+			return nil, fmt.Errorf("config: containers.%s and containers.%s are both named %q",
+				other, s.Key, s.Name)
+		}
+		owner[s.Name] = s.Key
 	}
-	return st
+	return st, nil
+}
+
+// enabled lists the services `up` starts and `status` reports.
+func (st *stackConfig) enabled() []*service {
+	var out []*service
+	for _, s := range st.Services {
+		if s.Enabled {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func mergeService(svc *service, raw any) error {
@@ -180,18 +227,32 @@ func mergeService(svc *service, raw any) error {
 		v := m[k]
 		where := "containers." + svc.Key + "." + k
 		switch k {
-		case "image":
+		case "image", "name":
 			s, ok := v.(string)
 			if !ok || s == "" {
 				return fmt.Errorf("config: %s must be a non-empty string", where)
 			}
-			svc.Image = s
-		case "user":
-			s, ok := v.(string) // "" runs as the image's own user
+			if k == "image" {
+				svc.Image = s
+			} else {
+				svc.Name = s
+			}
+		case "user", "restart":
+			s, ok := v.(string) // "": no --user / --restart flag
 			if !ok {
 				return fmt.Errorf("config: %s must be a string", where)
 			}
-			svc.User = s
+			if k == "user" {
+				svc.User = s
+			} else {
+				svc.Restart = s
+			}
+		case "enabled":
+			b, ok := v.(bool)
+			if !ok {
+				return fmt.Errorf("config: %s must be true or false", where)
+			}
+			svc.Enabled = b
 		case "env":
 			env, ok := v.(map[string]any)
 			if !ok {
@@ -208,7 +269,7 @@ func mergeService(svc *service, raw any) error {
 				}
 				svc.Env[name] = s
 			}
-		case "ports", "volumes", "command":
+		case "ports", "volumes", "args", "command":
 			list, err := stringList(v)
 			if err != nil {
 				return fmt.Errorf("config: %s %v", where, err)
@@ -218,12 +279,14 @@ func mergeService(svc *service, raw any) error {
 				svc.Ports = list
 			case "volumes":
 				svc.Volumes = list
+			case "args":
+				svc.Args = list
 			case "command":
 				svc.Command = list
 			}
 		default:
-			return fmt.Errorf("config: unknown key %s (expected image, user, env, ports, "+
-				"volumes or command)", where)
+			return fmt.Errorf("config: unknown key %s (expected enabled, name, image, user, "+
+				"restart, env, ports, volumes, args or command)", where)
 		}
 	}
 	return nil
@@ -269,7 +332,10 @@ func sortedKeys[V any](m map[string]V) []string {
 // runArgs is the `run` command line for one service (after the engine name).
 func (st *stackConfig) runArgs(s *service) []string {
 	args := []string{"run", "-d", "--name", s.Name, "--network", st.Net,
-		"--restart", "unless-stopped"}
+		"--label", stackLabel + "=" + st.Net}
+	if s.Restart != "" {
+		args = append(args, "--restart", s.Restart)
+	}
 	if s.User != "" {
 		args = append(args, "--user", s.User)
 	}
@@ -282,6 +348,7 @@ func (st *stackConfig) runArgs(s *service) []string {
 	for _, v := range s.Volumes {
 		args = append(args, "-v", v)
 	}
+	args = append(args, s.Args...)
 	args = append(args, s.Image)
 	return append(args, s.Command...)
 }
@@ -415,7 +482,7 @@ func runStack(configPath string, args []string) int {
 
 func (st *stackConfig) up(e engine, pull bool) error {
 	if pull {
-		for _, s := range st.Services {
+		for _, s := range st.enabled() {
 			if err := e.run("pull", s.Image); err != nil {
 				return err
 			}
@@ -434,7 +501,7 @@ func (st *stackConfig) up(e engine, pull bool) error {
 			return err
 		}
 	}
-	for _, s := range st.Services {
+	for _, s := range st.enabled() {
 		// `run -d` prints the container id; keep it off our stdout.
 		if err := e.run(st.runArgs(s)...); err != nil {
 			return fmt.Errorf("starting %s: %v", s.Name, err)
@@ -443,15 +510,32 @@ func (st *stackConfig) up(e engine, pull bool) error {
 	return nil
 }
 
-// removeContainers removes the stack's containers that exist, last started
-// first, and returns their names.
+// removeContainers removes the stack's containers and returns their names:
+// those the config names (disabled ones too), last started first, then any
+// other container carrying the stack's label.
 func (st *stackConfig) removeContainers(e engine) ([]string, error) {
-	removed := []string{}
+	var names []string
+	seen := map[string]bool{}
 	for i := len(st.Services) - 1; i >= 0; i-- {
 		name := st.Services[i].Name
-		if !e.exists("container", name) {
-			continue
+		if e.exists("container", name) {
+			names = append(names, name)
+			seen[name] = true
 		}
+	}
+	out, err := e.output(nil, "ps", "-a", "--filter", "label="+stackLabel+"="+st.Net,
+		"--format", "{{.Names}}")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if !seen[name] {
+			names = append(names, name)
+			seen[name] = true
+		}
+	}
+	removed := []string{}
+	for _, name := range names {
 		if err := e.run("rm", "-f", name); err != nil {
 			return removed, err
 		}
@@ -490,12 +574,13 @@ type containerState struct {
 	Ports   []string `json:"ports"`
 }
 
-// status inspects each container. The overall status is "running" (all of
-// them), "stopped" (none) or "partial".
+// status inspects each enabled service's container. The overall status is
+// "running" (all of them), "stopped" (none, or no service enabled) or "partial".
 func (st *stackConfig) status(e engine) map[string]any {
-	states := make([]containerState, 0, len(st.Services))
+	services := st.enabled()
+	states := make([]containerState, 0, len(services))
 	running := 0
-	for _, s := range st.Services {
+	for _, s := range services {
 		cs := containerState{Service: s.Key, Name: s.Name, State: "missing", Ports: s.Ports}
 		if out, err := exec.Command(e.bin, "container", "inspect", s.Name).Output(); err == nil {
 			var info []struct {
@@ -529,11 +614,11 @@ func (st *stackConfig) status(e engine) map[string]any {
 		states = append(states, cs)
 	}
 	overall := "partial"
-	switch running {
-	case len(st.Services):
-		overall = "running"
-	case 0:
+	switch {
+	case running == 0:
 		overall = "stopped"
+	case running == len(services):
+		overall = "running"
 	}
 	return map[string]any{
 		"status":     overall,

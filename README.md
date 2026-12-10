@@ -254,8 +254,8 @@ negative outcomes). Podman's own output goes to stderr.
 doesn't exist has state `missing`. On Windows and macOS the podman machine must
 be running (`podman machine start`); `up`, `down` and `status` check that first.
 
-The built-in defaults need no config. The `containers` section overrides them;
-list only what differs:
+The built-in defaults need no config. The `containers` section overrides them,
+and can switch services off or add new ones; list only what differs:
 
 ```json
 "containers": {
@@ -270,11 +270,49 @@ list only what differs:
 ```
 
 - Top level: `engine` (default `podman`; a full path if it isn't on `PATH`),
-  `net`, `volume`.
-- Per service (`backend`, `frontend`, `viz`): `image`, `user` (`""` runs as the
-  image's own user), `env` (merged per variable over the defaults; `null`
-  removes one), and `ports`, `volumes`, `command` (each replaces the default list).
-- An unknown key is an error, so a typo can't silently fall back to a default.
+  `net`, `volume`. Run `stack down` before changing `net`: it also identifies
+  the stack's containers (below).
+- Per service (`backend`, `frontend`, `viz`, or a new one):
+  - `enabled` — `false` leaves the service out of `up` and `status`.
+  - `name` — the container name, which is also how the others reach it
+    (defaults `cfd-api`, `cfd-viz`, `cfd-frontend`; `cfd-<key>` for a new
+    service). Rename one, and point the others' `env` URLs at the new name.
+  - `image`, `user` (`""` runs as the image's own user).
+  - `restart` — default `unless-stopped`; `""` leaves the engine's default.
+  - `env` — merged per variable over the defaults; `null` removes one.
+  - `ports`, `volumes`, `command` — each replaces the default list. In a
+    mount, `{volume}` stands for the stack's volume.
+  - `args` — extra `podman run` options, passed through as given, before the
+    image: `["--shm-size", "2g", "--cpus", "8"]`.
+- Any other key under `containers` adds a service, started after the built-in
+  ones. It must give an `image`; everything else starts empty, except
+  `restart`. So a misspelled service name (`backnd`) is still an error, unless
+  it also has an image.
+- An unknown key inside a service is an error, so a typo can't silently fall
+  back to a default; so are two services with the same container name.
+
+For a distributed setup, for example, add the standalone file server and point
+the backend at it:
+
+```json
+"containers": {
+    "backend": { "env": { "FILESERVER_URL": "http://cfd-fileserver:5002" } },
+    "frontend": { "env": { "FILESERVER_URL": "http://cfd-fileserver:5002" } },
+    "fileserver": {
+        "image": "ghcr.io/equa/cfd-file-server:beta",
+        "user": "cfd",
+        "env": { "ENABLE_BACKEND": "0", "ENABLE_FILESERVER": "1", "CFD_PORT": "5002",
+                 "CFD_SRV_HOME": "/opt/cfd", "CFD_UPLOAD_FOLDER": "/home/cfd/uploads" },
+        "ports": ["5002:5002"],
+        "command": ["/opt/cfd/bin/start-cfd-service.sh"]
+    }
+}
+```
+
+`up` labels every container it starts with `cfd-client.stack=<net>`. `up` and
+`down` remove the containers the config names, disabled ones included, and
+any other container with that label. So renaming, disabling or deleting a
+service never leaves an old container holding its ports or the network.
 
 The backend's defaults: `CFD_N_CORES` `12`, `FOAM_OPMPI_FLAGS` empty, and no
 `FILESERVER_URL` — with it set, `cfd-api` would fetch and publish cases over

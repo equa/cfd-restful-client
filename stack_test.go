@@ -99,12 +99,60 @@ func TestRunArgs(t *testing.T) {
 	st, _ := resolveStack(mustCfg(t, `{"containers": {"backend": {"env": {"FOAM_OPMPI_FLAGS": "a b"}}}}`))
 	got := strings.Join(st.runArgs(svc(st, "backend")), " | ")
 	want := strings.Join([]string{"run", "-d", "--name", "cfd-api", "--network", "cfd-net",
-		"--restart", "unless-stopped", "--user", "cfd",
+		"--label", "cfd-client.stack=cfd-net", "--restart", "unless-stopped", "--user", "cfd",
 		"-e", "CFD_N_CORES=12", "-e", "CFD_PORT=5001", "-e", "CFD_SRV_HOME=/opt/cfd",
 		"-e", "ENABLE_BACKEND=1", "-e", "ENABLE_FILESERVER=1", "-e", "FOAM_OPMPI_FLAGS=a b",
 		"-p", "5001:5001", "-v", "cfd-home:/home/cfd/run",
 		"ghcr.io/equa/cfd-backend:beta", "/opt/cfd/bin/start-cfd-service.sh"}, " | ")
 	if got != want {
 		t.Errorf("runArgs:\n got  %s\n want %s", got, want)
+	}
+}
+
+func TestResolveStackServiceKeys(t *testing.T) {
+	st, err := resolveStack(mustCfg(t, `{"containers": {
+		"viz": {"enabled": false},
+		"backend": {"name": "my-api", "restart": "", "args": ["--shm-size", "2g"]},
+		"fileserver": {"image": "ghcr.io/equa/cfd-file-server:beta", "user": "cfd",
+		               "env": {"CFD_PORT": "5002"}, "ports": ["5002:5002"],
+		               "volumes": ["{volume}:/data"]}
+	}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if svc(st, "viz").Enabled {
+		t.Error("viz should be disabled")
+	}
+	var keys []string
+	for _, s := range st.enabled() {
+		keys = append(keys, s.Key)
+	}
+	if !reflect.DeepEqual(keys, []string{"backend", "frontend", "fileserver"}) {
+		t.Errorf("enabled = %v", keys)
+	}
+	fs := svc(st, "fileserver")
+	if fs.Name != "cfd-fileserver" || fs.Restart != "unless-stopped" ||
+		!reflect.DeepEqual(fs.Volumes, []string{"cfd-home:/data"}) {
+		t.Errorf("fileserver = %+v", fs)
+	}
+	got := strings.Join(st.runArgs(svc(st, "backend")), " ")
+	if !strings.HasPrefix(got, "run -d --name my-api --network cfd-net --label cfd-client.stack=cfd-net --user cfd ") ||
+		!strings.HasSuffix(got, " --shm-size 2g ghcr.io/equa/cfd-backend:beta /opt/cfd/bin/start-cfd-service.sh") {
+		t.Errorf("backend runArgs = %s", got)
+	}
+}
+
+func TestResolveStackServiceErrors(t *testing.T) {
+	for c, want := range map[string]string{
+		`{"containers": {"fileserver": {"ports": ["5002:5002"]}}}`: "needs an \"image\"",
+		`{"containers": {"viz": {"name": "cfd-api"}}}`:             "both named",
+		`{"containers": {"viz": {"enabled": "no"}}}`:               "true or false",
+		`{"containers": {"viz": {"name": ""}}}`:                    "non-empty",
+		`{"containers": {"viz": {"args": "--rm"}}}`:                "list of strings",
+	} {
+		_, err := resolveStack(mustCfg(t, c))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want an error containing %q", c, err, want)
+		}
 	}
 }

@@ -46,8 +46,9 @@ default `~/.config/ice-cfd/` — elsewhere), next to the executable, then the
 current dir.
 
 The config holds one or more **named backends**; `--host <tag>` selects one,
-otherwise `default_backend` is used. Other top-level keys (e.g. `wsl`) are
-ignored by this tool.
+otherwise `default_backend` is used. The optional `containers` section
+configures the local container stack (see [Local stack](#local-stack-stack));
+other top-level keys are ignored by this tool.
 
 ```json
 {
@@ -121,6 +122,7 @@ cfd-client [--host TAG] downstage <case_path>                          # pack + 
 cfd-client [--host TAG] url       [--open]  # print / open the cfd-frontend
 cfd-client [--host TAG] config              # dump the resolved backend config
 cfd-client [--host TAG] cleanup             # server purges old files
+cfd-client stack up [--pull] | down | status | config   # local containers, see below
 ```
 
 Example round trip (upload a case, stage it, run it, fetch results):
@@ -212,6 +214,74 @@ bar update and the line containing `"ok"` as the final result. Without
 `--progress` the tool prints the single result object, so the flag is a no-op for
 every other command.
 
+## Local stack (`stack`)
+
+`cfd-client stack` runs the cfd containers on this machine with plain
+`podman` — no compose tool needed. It starts what cfd-backend's `compose.yml`
+does, minus the standalone file server: `cfd-api` serves files itself.
+
+```sh
+cfd-client stack up [--pull]   # (re)create the containers; --pull fetches images first
+cfd-client stack down          # remove the containers and the network; keep the volume
+cfd-client stack status        # state of each container
+cfd-client stack config        # dump the resolved container settings
+```
+
+| Service    | Container      | Default image                                 | Ports       |
+|------------|----------------|-----------------------------------------------|-------------|
+| `backend`  | `cfd-api`      | `ghcr.io/equa/cfd-backend:beta`               | `5001:5001` |
+| `viz`      | `cfd-viz`      | `ghcr.io/equa/equa-cfd-viewer:1.0.0-beta.26`  | —           |
+| `frontend` | `cfd-frontend` | `ghcr.io/equa/cfd-frontend:beta`              | `8080:80`   |
+
+They share the network `cfd-net`, so they reach each other by container name,
+and the volume `cfd-home` (the cases; read-only in `cfd-viz`). The frontend is
+then at `http://localhost:8080`, and a backend entry such as
+`"wsl": {"server_url": "http://localhost:5001"}` points the other commands at it.
+
+`stack` needs no backend: `--host` and `--server-url` are ignored. Its output
+follows the same contract as every other command. `up` and `status` return
+each container's state; `ok` is `true` only when all of them are running (a
+stopped or missing container is `ok: false` with exit 0, like `save`'s
+negative outcomes). Podman's own output goes to stderr.
+
+```jsonc
+{"ok": true, "exit": 0, "result": {"status": "running", "network": "cfd-net", "volume": "cfd-home",
+  "containers": [{"service": "backend", "name": "cfd-api", "state": "running",
+                  "id": "3a9de6e18ef8", "image": "ghcr.io/equa/cfd-backend:beta", "ports": ["5001:5001"]}, ...]}}
+```
+
+`status` is `running` (all), `partial` or `stopped` (none); a container that
+doesn't exist has state `missing`. On Windows and macOS the podman machine must
+be running (`podman machine start`); `up`, `down` and `status` check that first.
+
+The built-in defaults need no config. The `containers` section overrides them;
+list only what differs:
+
+```json
+"containers": {
+    "net": "cfd-net",
+    "volume": "cfd-home",
+    "backend": {
+        "image": "ghcr.io/equa/cfd-backend:beta",
+        "env": { "CFD_N_CORES": 8, "FOAM_OPMPI_FLAGS": "" }
+    },
+    "frontend": { "ports": ["9090:80"] }
+}
+```
+
+- Top level: `engine` (default `podman`; a full path if it isn't on `PATH`),
+  `net`, `volume`.
+- Per service (`backend`, `frontend`, `viz`): `image`, `user` (`""` runs as the
+  image's own user), `env` (merged per variable over the defaults; `null`
+  removes one), and `ports`, `volumes`, `command` (each replaces the default list).
+- An unknown key is an error, so a typo can't silently fall back to a default.
+
+The backend's defaults: `CFD_N_CORES` `12`, `FOAM_OPMPI_FLAGS` empty, and no
+`FILESERVER_URL` — with it set, `cfd-api` would fetch and publish cases over
+HTTP there instead of using its own upload folder. Uploads live inside the
+`cfd-api` container (`/tmp/uploads`), so `up`, which recreates the containers,
+clears them; the cases in `cfd-home` are kept.
+
 ## Notes on the backend contract
 
 - **Upload** sends the file as the **raw request body** (not multipart), always
@@ -246,3 +316,5 @@ reading run status use the backend's other `/api/*` endpoints (see the backend
 - `main.go` — CLI parsing, dispatch, the JSON/exit-code output contract.
 - `client.go` — the HTTP client and its operations.
 - `config.go` — config file discovery and backend resolution.
+- `stack.go` — the `stack` commands: container defaults, the `containers`
+  config section, and the podman calls.

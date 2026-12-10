@@ -20,15 +20,15 @@
             "verify_tls": true
         }
     },
-    "wsl": {
-        "wsl_distribution": "acme-linux-v52",
-        "wsl_version": 2,
-        "default_username": "cfd",
-        "default_uid": 2345,
-        "inst_dir": "/opt",
-        "cfd_bundle_url": "https://files.acme.se/delivery/cfd/prod/ubuntu-24.04-openfoam13-acme-52dev-cfd-bundle.tgz",
-        "wsl_image_url": "https://files.acme.se/delivery/cfd/prod/ubuntu-24.04-openfoam13-acme-52dev-wsl-image.tar.zip",
-        "openssl_public_key_file": "wslmanage_openssl_key.pem",
-        "api_port": 5001
+    "containers": {
+        "net": "cfd-net",
+        "volume": "cfd-home",
+        "backend": {
+            "image": "ghcr.io/equa/cfd-backend:beta",
+            "env": {
+                "CFD_N_CORES": 12,
+                "FOAM_OPMPI_FLAGS": ""
+            }
+        }
     }
 }

@@ -104,6 +104,9 @@ usage: cfd-client [--config PATH] [--host TAG] [--server-url URL] [--progress] <
   url       [--open]        print (or open) the cfd-frontend URL
   config                    dump the resolved backend config
   cleanup                   ask the server to purge old files
+  stack     up [--pull] | down | status | config
+                            run the cfd containers on this machine with podman
+                            (config: "containers"; needs no backend)
 `
 
 // parseCmd splits command args into positionals, known bool flags, and known
@@ -201,6 +204,12 @@ func run(args []string) int {
 	}
 	command := args[i]
 	cmdArgs := args[i+1:]
+
+	// `stack` runs local containers and needs no backend, so it goes before
+	// backend resolution (which fails when none is selected).
+	if command == "stack" {
+		return runStack(config, cmdArgs)
+	}
 
 	backend, err := loadConfig(config, serverURL, host)
 	if err != nil {

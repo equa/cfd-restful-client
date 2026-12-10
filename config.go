@@ -64,16 +64,9 @@ func findConfig(explicit string) string {
 // selection rules match exactly. Returns the chosen backend map, tagged with
 // the resolved "backend" name and with server_url applied from the override.
 func loadConfig(explicit, serverURLOverride, host string) (map[string]any, error) {
-	cfg := map[string]any{}
-	path := findConfig(explicit)
-	if path != "" {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read config %s: %v", path, err)
-		}
-		if err := json.Unmarshal(data, &cfg); err != nil {
-			return nil, fmt.Errorf("cannot read config %s: %v", path, err)
-		}
+	cfg, path, err := readConfig(explicit)
+	if err != nil {
+		return nil, err
 	}
 
 	backends, _ := cfg["backends"].(map[string]any)
@@ -114,6 +107,24 @@ func loadConfig(explicit, serverURLOverride, host string) (map[string]any, error
 	}
 	backend["backend"] = hostTag
 	return backend, nil
+}
+
+// readConfig parses the config file findConfig locates, as a generic map, and
+// returns it with its path. No file is not an error: an empty map and "" path.
+func readConfig(explicit string) (map[string]any, string, error) {
+	cfg := map[string]any{}
+	path := findConfig(explicit)
+	if path == "" {
+		return cfg, "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, path, fmt.Errorf("cannot read config %s: %v", path, err)
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return nil, path, fmt.Errorf("cannot read config %s: %v", path, err)
+	}
+	return cfg, path, nil
 }
 
 func backendNames(backends map[string]any) string {

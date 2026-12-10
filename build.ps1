@@ -24,6 +24,7 @@
 #>
 param(
     [string]$Output = "cfd-client.exe",
+    [string]$Config = "cfd_client_config.json",
     [string]$ServerUrl = "http://localhost:5001"
 )
 
@@ -39,7 +40,8 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 Write-Host ("Go: " + (go version)) -ForegroundColor DarkGray
 
 # --- build ----------------------------------------------------------------- #
-$exe = Join-Path $PSScriptRoot $Output
+$exe = Join-Path (Join-Path $PSScriptRoot "../../../bin/CFD")  $Output
+$target_config = Join-Path (Join-Path $PSScriptRoot "../../../bin/CFD") $Config
 Write-Host "Building $Output ..." -ForegroundColor Cyan
 $env:CGO_ENABLED = "0"     # static binary; no C toolchain needed
 go build -ldflags "-s -w" -o $exe .

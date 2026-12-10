@@ -1,0 +1,22 @@
+{
+    "default_backend": "vmhost",
+    "backends": {
+        "wsl": {
+            "server_url": "http://localhost:5001",
+            "frontend_url": null,
+            "timeout": 600,
+            "verify_tls": true
+        }
+    },
+    "containers": {
+        "net": "cfd-net",
+        "backend": {
+            "image": "ghcr.io/equa/cfd-backend:beta",
+            "env": {
+            }
+        },
+        "viz": {
+            "image": "ghcr.io/equa/equa-cfd-viewer:beta"
+        }
+    }
+}

@@ -6,6 +6,14 @@
             "frontend_url": null,
             "timeout": 600,
             "verify_tls": true
+        }
+    },
+    "example_backends": {
+        "wsl": {
+            "server_url": "http://localhost:5001",
+            "frontend_url": null,
+            "timeout": 600,
+            "verify_tls": true
         },
         "server": {
             "server_url": "http://123.456.789.123:5001",
@@ -27,7 +35,7 @@
             "image": "ghcr.io/equa/cfd-backend:beta",
             "env": {
                 "CFD_N_CORES": 12,
-                "FOAM_OPMPI_FLAGS": ""
+                "FOAM_OPMPI_FLAGS": "--bind-to core --map-by l3cache  --mca pml ob1 --mca btl self,vader,tcp"
             }
         }
     }

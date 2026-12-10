@@ -91,7 +91,7 @@ func defaultStack() *stackConfig {
 		"ENABLE_FILESERVER": "1",
 		"CFD_PORT":          "5001",
 		"CFD_SRV_HOME":      "/opt/cfd",
-		"CFD_N_CORES":       "12",
+		// "CFD_N_CORES":       "12",
 		"FOAM_OPMPI_FLAGS":  "",
 	}
 	backend.Ports = []string{"5001:5001"}
@@ -99,7 +99,7 @@ func defaultStack() *stackConfig {
 	backend.Command = []string{"/opt/cfd/bin/start-cfd-service.sh"}
 
 	viz := newService("viz")
-	viz.Image = "ghcr.io/equa/equa-cfd-viewer:1.0.0-beta.26"
+	viz.Image = "ghcr.io/equa/equa-cfd-viewer:beta"
 	viz.Env = map[string]string{
 		"CASE_ROOTS": "/home/cfd/run",
 		"PORT":       "5003",

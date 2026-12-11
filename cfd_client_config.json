@@ -1,5 +1,5 @@
 {
-    "default_backend": "vmhost",
+    "default_backend": "wsl",
     "backends": {
         "wsl": {
             "server_url": "http://localhost:5001",

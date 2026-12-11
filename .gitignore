@@ -220,3 +220,4 @@ __marimo__/
 # Go build artifacts (native binary from `make build`; dist/ covered above)
 /cfd-client
 /cfd-client.exe
+/cfd-restful-client

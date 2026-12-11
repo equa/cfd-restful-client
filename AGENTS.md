@@ -45,8 +45,10 @@ GOOS=windows CGO_ENABLED=0 go build -o /dev/null .   # the main target must buil
 ```
 
 `make dist` builds both release binaries into `dist/`. On Windows,
-`build.ps1` builds `cfd-client.exe` and smoke-tests it (help, `config`, and
-the error contract).
+`build.ps1` builds `cfd-client.exe`, smoke-tests it (including the shipped
+config's `config` and `stack config`), and only then installs the exe and
+the config into the IDA ICE tree (`-InstallDir`, default `..\..\..\bin\CFD`;
+`-NoInstall` skips it).
 
 ## Commits
 

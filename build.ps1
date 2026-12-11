@@ -1,30 +1,52 @@
 <#
 .SYNOPSIS
-    Build the cfd-client Windows executable and smoke-test it.
+    Build the cfd-client Windows executable, smoke-test it, and install it.
 
 .DESCRIPTION
     Windows counterpart of `make build`: compiles a static, dependency-free
-    cfd-client.exe (CGO disabled, symbols stripped), then runs a few smoke
-    tests so a build isn't declared good until the binary actually runs:
+    cfd-client.exe (CGO disabled, symbols stripped) next to this script, then
+    runs smoke tests so a build isn't declared good until the binary actually
+    runs:
       1. --help          prints usage and exits 0
       2. config          resolves a backend and emits the JSON envelope (ok:true)
       3. bogus command   fails cleanly (ok:false, exit 1) -- the error contract
+      4. config          the shipped config resolves its default backend
+      5. stack config    the shipped config's "containers" section is valid
 
-    The `config` test uses -ServerUrl so it needs no config file and no running
-    server; if a cfd_client_config.json is present it is additionally exercised.
+    Tests 4 and 5 read the shipped config explicitly (--config), so a per-user
+    config in %LOCALAPPDATA%\ice-cfd\ can't stand in for it. Neither needs a
+    server or podman.
+
+    Only when every test passes are the exe and the config copied to
+    -InstallDir; a failed build leaves the installed ones untouched.
 
 .PARAMETER Output
-    Output binary name (default: cfd-client.exe, next to this script).
+    Output binary name (default: cfd-client.exe, built next to this script).
+
+.PARAMETER Config
+    The config shipped with the exe (default: cfd_client_config.json, next to
+    this script).
+
+.PARAMETER InstallDir
+    Where the exe and the config are installed (default: ..\..\..\bin\CFD from
+    this script, the IDA ICE tree).
+
+.PARAMETER NoInstall
+    Build and test only; install nothing.
 
 .PARAMETER ServerUrl
     Server URL used for the (server-less) config smoke test.
 
 .EXAMPLE
     ./build.ps1
+    ./build.ps1 -NoInstall
+    ./build.ps1 -InstallDir C:\ida\bin\CFD
 #>
 param(
     [string]$Output = "cfd-client.exe",
     [string]$Config = "cfd_client_config.json",
+    [string]$InstallDir = (Join-Path $PSScriptRoot "..\..\..\bin\CFD"),
+    [switch]$NoInstall,
     [string]$ServerUrl = "http://localhost:5001"
 )
 
@@ -39,9 +61,14 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 }
 Write-Host ("Go: " + (go version)) -ForegroundColor DarkGray
 
+$exe = Join-Path $PSScriptRoot $Output
+$cfg = Join-Path $PSScriptRoot $Config
+if (-not (Test-Path $cfg)) {
+    Write-Error "Config to ship not found: $cfg"
+    exit 1
+}
+
 # --- build ----------------------------------------------------------------- #
-$exe = Join-Path (Join-Path $PSScriptRoot "../../../bin/CFD")  $Output
-$target_config = Join-Path (Join-Path $PSScriptRoot "../../../bin/CFD") $Config
 Write-Host "Building $Output ..." -ForegroundColor Cyan
 $env:CGO_ENABLED = "0"     # static binary; no C toolchain needed
 go build -ldflags "-s -w" -o $exe .
@@ -87,23 +114,36 @@ Test-Step "bad command fails cleanly (ok:false, exit 1)" {
     if ($j.ok) { throw "ok should be false" }
 }
 
-# 4. optional: exercise a real config file if one is present
-$cfg = Join-Path $PSScriptRoot "cfd_client_config.json"
-if (Test-Path $cfg) {
-    Test-Step "config loads cfd_client_config.json (default backend)" {
-        $out = & $exe config
-        if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
-        $j = $out | ConvertFrom-Json
-        if (-not $j.ok) { throw "ok was not true: $out" }
-    }
-} else {
-    Write-Host "  SKIP  cfd_client_config.json test (no config file present)" -ForegroundColor DarkGray
+# 4. the shipped config resolves its default backend
+Test-Step "shipped config: default backend resolves ($Config)" {
+    $out = & $exe --config $cfg config
+    if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE`: $out" }
+    $j = $out | ConvertFrom-Json
+    if (-not $j.ok) { throw "ok was not true: $out" }
 }
 
-# --- summary --------------------------------------------------------------- #
+# 5. the shipped config's "containers" section is valid (a typo is an error)
+Test-Step "shipped config: stack config is valid ($Config)" {
+    $out = & $exe --config $cfg stack config
+    if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE`: $out" }
+    $j = $out | ConvertFrom-Json
+    if (-not $j.ok) { throw "ok was not true: $out" }
+}
+
 if ($failures -gt 0) {
-    Write-Host "$failures test(s) failed." -ForegroundColor Red
+    Write-Host "$failures test(s) failed; nothing installed." -ForegroundColor Red
     exit 1
 }
-Write-Host "All good: $Output built and smoke-tested." -ForegroundColor Green
+
+# --- install --------------------------------------------------------------- #
+if ($NoInstall) {
+    Write-Host "All good: $Output built and smoke-tested (not installed: -NoInstall)." -ForegroundColor Green
+    exit 0
+}
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+$dest = (Resolve-Path $InstallDir).Path
+Copy-Item -Path $exe -Destination (Join-Path $dest $Output) -Force
+Copy-Item -Path $cfg -Destination (Join-Path $dest $Config) -Force
+Write-Host "Installed $Output and $Config to $dest" -ForegroundColor Blue
+Write-Host "All good: $Output built, smoke-tested and installed." -ForegroundColor Green
 exit 0

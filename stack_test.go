@@ -37,8 +37,8 @@ func TestResolveStackDefaults(t *testing.T) {
 	if _, set := be.Env["FILESERVER_URL"]; set {
 		t.Error("backend must not set FILESERVER_URL by default")
 	}
-	if be.Env["CFD_N_CORES"] != "12" {
-		t.Errorf("CFD_N_CORES = %q", be.Env["CFD_N_CORES"])
+	if _, set := be.Env["CFD_N_CORES"]; set {
+		t.Error("backend must not cap CFD_N_CORES by default")
 	}
 	if got := svc(st, "viz").Volumes; !reflect.DeepEqual(got, []string{"cfd-home:/home/cfd/run:ro"}) {
 		t.Errorf("viz volumes = %v", got)
@@ -100,7 +100,7 @@ func TestRunArgs(t *testing.T) {
 	got := strings.Join(st.runArgs(svc(st, "backend")), " | ")
 	want := strings.Join([]string{"run", "-d", "--name", "cfd-api", "--network", "cfd-net",
 		"--label", "cfd-client.stack=cfd-net", "--restart", "unless-stopped", "--user", "cfd",
-		"-e", "CFD_N_CORES=12", "-e", "CFD_PORT=5001", "-e", "CFD_SRV_HOME=/opt/cfd",
+		"-e", "CFD_PORT=5001", "-e", "CFD_SRV_HOME=/opt/cfd",
 		"-e", "ENABLE_BACKEND=1", "-e", "ENABLE_FILESERVER=1", "-e", "FOAM_OPMPI_FLAGS=a b",
 		"-p", "5001:5001", "-v", "cfd-home:/home/cfd/run",
 		"ghcr.io/equa/cfd-backend:beta", "/opt/cfd/bin/start-cfd-service.sh"}, " | ")

@@ -122,7 +122,7 @@ cfd-client [--host TAG] downstage <case_path>                          # pack + 
 cfd-client [--host TAG] url       [--open]  # print / open the cfd-frontend
 cfd-client [--host TAG] config              # dump the resolved backend config
 cfd-client [--host TAG] cleanup             # server purges old files
-cfd-client stack up [--pull] | down | status | config   # local containers, see below
+cfd-client stack up [--pull] | down | status | config | machine harden|status   # see below
 ```
 
 Example round trip (upload a case, stage it, run it, fetch results):
@@ -225,12 +225,14 @@ cfd-client stack up [--pull]   # (re)create the containers; --pull fetches image
 cfd-client stack down          # remove the containers and the network; keep the volume
 cfd-client stack status        # state of each container
 cfd-client stack config        # dump the resolved container settings
+cfd-client stack machine harden   # Windows: cut the podman machine off from Windows
+cfd-client stack machine status   # Windows: check that it still is
 ```
 
 | Service    | Container      | Default image                                 | Ports       |
 |------------|----------------|-----------------------------------------------|-------------|
 | `backend`  | `cfd-api`      | `ghcr.io/equa/cfd-backend:beta`               | `5001:5001` |
-| `viz`      | `cfd-viz`      | `ghcr.io/equa/equa-cfd-viewer:1.0.0-beta.26`  | —           |
+| `viz`      | `cfd-viz`      | `ghcr.io/equa/equa-cfd-viewer:beta`           | —           |
 | `frontend` | `cfd-frontend` | `ghcr.io/equa/cfd-frontend:beta`              | `8080:80`   |
 
 They share the network `cfd-net`, so they reach each other by container name,
@@ -314,11 +316,78 @@ the backend at it:
 any other container with that label. So renaming, disabling or deleting a
 service never leaves an old container holding its ports or the network.
 
-The backend's defaults: `CFD_N_CORES` `12`, `FOAM_OPMPI_FLAGS` empty, and no
+The backend's defaults: no `CFD_N_CORES` (it isn't required, and setting it
+caps the cores a run may use), `FOAM_OPMPI_FLAGS` empty, and no
 `FILESERVER_URL` — with it set, `cfd-api` would fetch and publish cases over
 HTTP there instead of using its own upload folder. Uploads live inside the
 `cfd-api` container (`/tmp/uploads`), so `up`, which recreates the containers,
 clears them; the cases in `cfd-home` are kept.
+
+### Hardening the podman machine (Windows)
+
+On Windows, podman runs the containers in a WSL2 distro, the podman machine
+(`podman-machine-default` unless you create another). By default that distro
+mounts the Windows drives (`/mnt/c`, ...) and can start Windows programs. The
+stack needs neither: cases go through `upload` and the `cfd-home` volume, never
+through a Windows folder. `stack machine harden` turns both off, which some IT
+admins ask for. Run it once during setup, after installing podman (or Podman
+Desktop) and creating the machine:
+
+```sh
+cfd-client stack machine harden   # then: cfd-client stack up
+```
+
+It merges these settings into the distro's `/etc/wsl.conf`, keeping what podman
+wrote there itself (`[user] default=user`, which podman needs):
+
+```ini
+# no Windows drives under /mnt
+[automount]
+enabled=false
+
+# no starting Windows programs, no Windows folders on PATH
+[interop]
+enabled=false
+appendWindowsPath=false
+```
+
+If the file changed, it restarts the machine (`podman machine stop`,
+`wsl --terminate`, `podman machine start`) so the settings apply; the
+containers are stopped by that, so run `stack up` afterwards. Running it again
+changes nothing. A machine that was stopped is edited and left stopped.
+
+`stack machine status` checks the running machine itself, not just the file:
+no Windows drive mounted, interop off, and the settings in `wsl.conf`.
+`ok` is `true` only when all of that holds (`hardened: true`). A stopped machine
+isn't touched and reports `running: false`, `ok: false`.
+
+```jsonc
+{"ok": true, "exit": 0, "result": {"machine": "podman-machine-default",
+  "distro": "podman-machine-default", "running": true, "hardened": true,
+  "conf_missing": [], "windows_mounts": [], "interop": false}}
+```
+
+`stack status` (and so `stack up`) includes the same check as a `machine`
+field on Windows, without affecting `ok`. Recreating the machine (a reset in
+Podman Desktop, `podman machine rm` + `init`) loses the settings, and this is
+where that shows: run `harden` again.
+
+Config, under `containers` (both keys optional):
+
+```json
+"machine": {
+    "name": "podman-machine-default",
+    "wsl_conf": { "automount": { "mountFsTab": false }, "interop": { "appendWindowsPath": null } }
+}
+```
+
+- `name` — the podman machine; default: podman's default machine.
+- `wsl_conf` — section → key → value, merged per key over the three defaults;
+  `null` drops a key (or a whole section) from what `harden` enforces.
+
+This is not a hard boundary: root inside the distro can edit `wsl.conf` back.
+It prevents casual and accidental access and shows the intent; IT admins can
+also enforce WSL settings centrally (Group Policy or Intune).
 
 ## Notes on the backend contract
 
@@ -356,3 +425,5 @@ reading run status use the backend's other `/api/*` endpoints (see the backend
 - `config.go` — config file discovery and backend resolution.
 - `stack.go` — the `stack` commands: container defaults, the `containers`
   config section, and the podman calls.
+- `machine.go` — `stack machine harden|status`: the podman machine's
+  `wsl.conf` on Windows.

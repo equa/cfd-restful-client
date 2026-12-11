@@ -20,12 +20,14 @@ import (
 	"strings"
 )
 
-const stackUsage = `usage: cfd-client stack <up [--pull] | down | status | config>
+const stackUsage = `usage: cfd-client stack <up [--pull] | down | status | config | machine ...>
 
-  up [--pull]   (re)create the containers; --pull fetches the images first
-  down          remove the containers and the network, keep the volume
-  status        state of each enabled container (ok: true only if all run)
-  config        dump the resolved container settings
+  up [--pull]      (re)create the containers; --pull fetches the images first
+  down             remove the containers and the network, keep the volume
+  status           state of each enabled container (ok: true only if all run)
+  config           dump the resolved container settings
+  machine harden   Windows: cut the podman machine off from Windows (wsl.conf)
+  machine status   Windows: check that the machine is still cut off
 `
 
 // service is one container of the stack, after defaults and config merged.
@@ -67,10 +69,11 @@ func newService(key string) *service {
 }
 
 type stackConfig struct {
-	Engine   string     `json:"engine"`
-	Net      string     `json:"net"`
-	Volume   string     `json:"volume"`
-	Services []*service `json:"services"`
+	Engine   string         `json:"engine"`
+	Net      string         `json:"net"`
+	Volume   string         `json:"volume"`
+	Machine  *machineConfig `json:"machine"`
+	Services []*service     `json:"services"`
 }
 
 // volumeMark stands for the stack's volume name in any mount, the defaults'
@@ -86,12 +89,13 @@ func defaultStack() *stackConfig {
 	backend.User = "cfd"
 	// FILESERVER_URL is deliberately unset: when set, cfd-api fetches and
 	// publishes cases over HTTP there, not in its own upload folder.
+	// CFD_N_CORES is unset too: it isn't required, and setting it caps the
+	// cores a run may use.
 	backend.Env = map[string]string{
 		"ENABLE_BACKEND":    "1",
 		"ENABLE_FILESERVER": "1",
 		"CFD_PORT":          "5001",
 		"CFD_SRV_HOME":      "/opt/cfd",
-		// "CFD_N_CORES":       "12",
 		"FOAM_OPMPI_FLAGS":  "",
 	}
 	backend.Ports = []string{"5001:5001"}
@@ -120,6 +124,7 @@ func defaultStack() *stackConfig {
 		Engine:   "podman",
 		Net:      "cfd-net",
 		Volume:   "cfd-home",
+		Machine:  defaultMachine(),
 		Services: []*service{backend, viz, frontend},
 	}
 }
@@ -157,6 +162,10 @@ func resolveStack(cfg map[string]any) (*stackConfig, error) {
 	for _, k := range sortedKeys(sect) {
 		v := sect[k]
 		switch k {
+		case "machine":
+			if err := mergeMachine(st.Machine, v); err != nil {
+				return nil, err
+			}
 		case "engine", "net", "volume":
 			s, ok := v.(string)
 			if !ok || s == "" {
@@ -422,12 +431,21 @@ func (e engine) preflight() error {
 func runStack(configPath string, args []string) int {
 	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, stackUsage)
-		return emitErr("usage error: stack requires a subcommand: up, down, status or config")
+		return emitErr("usage error: stack requires a subcommand: up, down, status, config " +
+			"or machine")
 	}
 	sub, rest := args[0], args[1:]
 	if sub == "-h" || sub == "--help" {
 		fmt.Fprint(os.Stdout, stackUsage)
 		return 0
+	}
+	if sub == "machine" {
+		// Needs no running engine: a stopped machine is a normal state here.
+		st, err := loadStack(configPath)
+		if err != nil {
+			return emitErr(err.Error())
+		}
+		return st.runMachine(rest)
 	}
 	pull := false
 	bools := map[string]*bool{}
@@ -442,11 +460,7 @@ func runStack(configPath string, args []string) int {
 		return emitErr("usage error: stack " + sub + " takes no positional arguments")
 	}
 
-	cfg, _, err := readConfig(configPath)
-	if err != nil {
-		return emitErr(err.Error())
-	}
-	st, err := resolveStack(cfg)
+	st, err := loadStack(configPath)
 	if err != nil {
 		return emitErr(err.Error())
 	}
@@ -478,6 +492,14 @@ func runStack(configPath string, args []string) int {
 	default: // status
 		return st.reportStatus(e)
 	}
+}
+
+func loadStack(configPath string) (*stackConfig, error) {
+	cfg, _, err := readConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+	return resolveStack(cfg)
 }
 
 func (st *stackConfig) up(e engine, pull bool) error {
@@ -620,12 +642,17 @@ func (st *stackConfig) status(e engine) map[string]any {
 	case running == len(services):
 		overall = "running"
 	}
-	return map[string]any{
+	res := map[string]any{
 		"status":     overall,
 		"network":    st.Net,
 		"volume":     st.Volume,
 		"containers": states,
 	}
+	// On Windows: is the podman machine still hardened? Doesn't affect ok.
+	if m := st.machineSummary(e); m != nil {
+		res["machine"] = m
+	}
+	return res
 }
 
 // reportStatus follows the client's outcome convention: exit 0 whenever the call
